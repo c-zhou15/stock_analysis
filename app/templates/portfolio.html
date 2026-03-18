@@ -1,0 +1,223 @@
+<!-- templates/portfolio.html -->
+{% extends "base.html" %}
+{% block content %}
+<div class="container mt-4">
+  <h2>投资组合分析</h2>
+  <form id="portfolio-form">
+    <div class="mb-3">
+      <label class="form-label">股票代码（逗号分隔）</label>
+      <input id="ts_codes" name="ts_codes" class="form-control" placeholder="000001.SZ, 600000.SH">
+    </div>
+    <div class="row">
+      <div class="col-md-4 mb-3">
+        <label class="form-label">开始日期</label>
+        <input id="start_date" name="start_date" type="date" class="form-control">
+      </div>
+      <div class="col-md-4 mb-3">
+        <label class="form-label">结束日期</label>
+        <input id="end_date" name="end_date" type="date" class="form-control">
+      </div>
+      <div class="col-md-4 mb-3">
+        <label class="form-label">无风险利率（%）</label>
+        <input id="rf" name="rf" type="number" step="0.0001" class="form-control" placeholder="0.03 表示 3%">
+      </div>
+    </div>
+
+    <div class="mb-3">
+      <label class="form-label">收益率计算间隔</label>
+      <select id="interval" class="form-select">
+        <option value="1">1 天</option>
+        <option value="15">15 天</option>
+        <option value="30">30 天</option>
+      </select>
+    </div>
+
+    <div class="mb-3">
+      <button id="analyze-btn" type="button" class="btn btn-primary">分析</button>
+    </div>
+  </form>
+
+  <div id="alert-placeholder"></div>
+
+  <div id="result-area" style="display:none">
+    <h4>结果</h4>
+    <div id="portfolio-metrics"></div>
+    <table class="table table-sm mt-3" id="result-table">
+      <thead>
+        <tr>
+          <th>股票</th>
+          <th>平均收益</th>
+          <th>波动率</th>
+          <th>权重</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <!-- 结果展示区 -->
+    <div id="result-area" style="display:none">
+        <h4>结果</h4>
+        <div id="portfolio-metrics"></div>
+        <table class="table table-sm mt-3" id="result-table">
+        <thead>
+        <tr>
+            <th>股票</th>
+            <th>平均收益</th>
+            <th>波动率</th>
+            <th>权重</th>
+        </tr>
+        </thead>
+        <tbody></tbody>
+        </table>
+    </div>
+    <div class="row mt-4">
+        <div class="col-md-4">
+        <h5>收益率分布</h5>
+        <canvas id="returnChart" width="400" height="200"></canvas>
+        </div>
+        <div class="col-md-4">
+        <h5>权重分布</h5>
+        <canvas id="weightChart" width="400" height="200"></canvas>
+        </div>
+        <div class="col-md-4">
+        <h5>有效前沿</h5>
+        <canvas id="efficientChart" width="600" height="300"></canvas>
+        </div>
+    </div>
+
+</div>
+
+
+<!-- 引入 Chart.js -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<script>
+let returnChart, weightChart, efficientChart;
+
+function renderCharts(json) {
+  const labels = json.per_stock.map(s => s.ts_code);
+  const returns = json.per_stock.map(s => s.mean_return);
+  const weights = json.per_stock.map(s => s.weight * 100);
+
+  if (returnChart) returnChart.destroy();
+  if (weightChart) weightChart.destroy();
+  if (efficientChart) efficientChart.destroy();
+
+  const ctx1 = document.getElementById('returnChart');
+  returnChart = new Chart(ctx1, {
+    type: 'bar',
+    data: {
+      labels: labels,
+      datasets: [{
+        label: '平均收益率',
+        data: returns,
+      }]
+    },
+    options: {
+      plugins: { legend: { display: false }},
+      scales: { y: { title: { display: true, text: '收益率' } } }
+    }
+  });
+
+  const ctx2 = document.getElementById('weightChart');
+  weightChart = new Chart(ctx2, {
+    type: 'pie',
+    data: {
+      labels: labels,
+      datasets: [{
+        label: '权重%',
+        data: weights,
+      }]
+    },
+    options: { plugins: { legend: { position: 'bottom' } } }
+  });
+
+  const ctx3 = document.getElementById('efficientChart');
+  efficientChart = new Chart(ctx3, {
+    type: 'scatter',
+    data: {
+      datasets: [{
+        label: '有效前沿',
+        data: json.efficient_frontier.map(p => ({ x: p.vol, y: p.ret })),
+        showLine: true,
+        borderColor: 'blue'
+      }, {
+        label: '最优组合',
+        data: [{ x: json.portfolio.volatility, y: json.portfolio.mean_return }],
+        pointBackgroundColor: 'red',
+        pointRadius: 6
+      }]
+    },
+    options: {
+      scales: {
+        x: { title: { display: true, text: '波动率' } },
+        y: { title: { display: true, text: '收益率' } }
+      }
+    }
+  });
+}
+
+document.getElementById('analyze-btn').addEventListener('click', async () => {
+  const ts_codes = document.getElementById('ts_codes').value.trim();
+  const start_date = document.getElementById('start_date').value;
+  const end_date = document.getElementById('end_date').value;
+  const rf_raw = document.getElementById('rf').value;
+  const interval = document.getElementById('interval').value;
+
+  if (!ts_codes || !start_date || !end_date || !rf_raw) {
+    showAlert('未输入必输参数', 'danger');
+    return;
+  }
+
+  const rf = parseFloat(rf_raw);
+
+  const payload = { ts_codes, start_date, end_date, rf, interval };
+
+  const btn = document.getElementById('analyze-btn');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/portfolio/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+
+    const json = await res.json();
+    if (!res.ok) {
+      showAlert(json.error || '分析失败', 'danger');
+      btn.disabled = false;
+      return;
+    }
+
+    // 展示结果
+    document.getElementById('result-area').style.display = 'block';
+    const tbody = document.querySelector('#result-table tbody');
+    tbody.innerHTML = '';
+    json.per_stock.forEach(s => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>${s.ts_code}</td>
+        <td>${(s.mean_return*100).toFixed(2)}%</td>
+        <td>${(s.volatility*100).toFixed(2)}%</td>
+        <td>${(s.weight*100).toFixed(2)}%</td>
+      `;
+      tbody.appendChild(tr);
+    });
+
+    document.getElementById('portfolio-metrics').innerHTML = `组合平均周期收益：${(json.portfolio.mean_return*100).toFixed(2)}%，组合波动率：${(json.portfolio.volatility*100).toFixed(2)}%`;
+    renderCharts(json);
+  } catch (e) {
+    showAlert('网络或服务器错误: ' + e.message, 'danger');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+function showAlert(msg, type='info'){
+  const place = document.getElementById('alert-placeholder');
+  place.innerHTML = `<div class="alert alert-${type}" role="alert">${msg}</div>`;
+  setTimeout(()=> place.innerHTML = '', 5000);
+}
+</script>
+{% endblock %}
